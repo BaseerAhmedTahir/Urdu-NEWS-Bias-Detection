@@ -1,3 +1,7 @@
+import os
+import logging
+from typing import Optional
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -7,12 +11,13 @@ from services.url_extractor import extract_text_from_url
 from services.llm_service import explain_bias, rewrite_unbiased
 
 app = FastAPI(title="Urdu Bias Detection API")
+logger = logging.getLogger(__name__)
 
 # Enable CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Adjust this in production
-    allow_credentials=True,
+    allow_origins=[origin.strip() for origin in os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",") if origin.strip()],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -20,19 +25,19 @@ app.add_middleware(
 MAX_INPUT_LENGTH = 15000  # Max characters to prevent SHAP from hanging
 
 class RequestData(BaseModel):
-    text: str = None
-    url: str = None
+    text: Optional[str] = Field(default=None, max_length=15000)
+    url: Optional[str] = Field(default=None, max_length=2048)
 
 @app.get("/")
 async def root():
     return {"message": "Urdu Bias Detection API is running"}
 
 @app.post("/predict")
-async def classify(data: RequestData):
+def classify(data: RequestData):
     input_text = ""
     
     if data.url:
-        print(f"Extracting text from URL: {data.url}")
+        logger.info("Extracting article text")
         input_text = extract_text_from_url(data.url)
         if not input_text:
             raise HTTPException(status_code=400, detail="Could not extract text from the provided URL")
@@ -62,7 +67,7 @@ async def classify(data: RequestData):
             "text_preview": input_text[:200] + "..." if len(input_text) > 200 else input_text
         }
     except Exception as e:
-        print(f"Prediction error: {e}")
+        logger.exception("Prediction failed")
         raise HTTPException(status_code=500, detail="An error occurred during prediction.")
 
 class LLMRequest(BaseModel):
@@ -72,24 +77,24 @@ class LLMExplainRequest(BaseModel):
     data: dict
 
 @app.post("/explain")
-async def explain(req: LLMExplainRequest):
+def explain(req: LLMExplainRequest):
     print(f"\n[API] Received /explain request for grounded analysis")
     try:
         explanation = explain_bias(req.data)
         return {"explanation": explanation}
     except Exception as e:
-        print(f"[API] Error in /explain: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("Explanation failed")
+        raise HTTPException(status_code=500, detail="The requested operation failed.")
 
 @app.post("/rewrite")
-async def rewrite(data: LLMRequest):
+def rewrite(data: LLMRequest):
     print(f"\n[API] Received /rewrite request for sentence")
     try:
         rewritten = rewrite_unbiased(data.sentence)
         return {"rewritten": rewritten}
     except Exception as e:
-        print(f"[API] Error in /rewrite: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("Rewrite failed")
+        raise HTTPException(status_code=500, detail="The requested operation failed.")
 
 if __name__ == "__main__":
     import uvicorn
