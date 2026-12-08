@@ -1,3 +1,6 @@
+import os
+from urllib.parse import urlsplit
+
 import requests
 from bs4 import BeautifulSoup
 
@@ -5,15 +8,45 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 }
 
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+
+def is_allowed_url(url):
+    """Only permit explicitly trusted HTTPS news hosts."""
+    try:
+        parsed = urlsplit(url)
+        hosts = {host.strip().lower() for host in os.getenv("ARTICLE_ALLOWED_HOSTS", "").split(",") if host.strip()}
+        return (
+            parsed.scheme == "https"
+            and parsed.hostname in hosts
+            and parsed.username is None
+            and parsed.password is None
+            and parsed.port in (None, 443)
+        )
+    except ValueError:
+        return False
+
 def extract_text_from_url(url):
     """
     Extracts the main article text from a given URL.
     Prioritizes <article> tags and falls back to <p> tags.
     """
     try:
-        res = requests.get(url, timeout=15, headers=HEADERS)
-        res.raise_for_status()
-        soup = BeautifulSoup(res.text, 'html.parser')
+        if not is_allowed_url(url):
+            return ""
+        with requests.Session() as session:
+            session.trust_env = False
+            with session.get(url, timeout=(5, 10), headers=HEADERS, stream=True, allow_redirects=False) as res:
+                if res.status_code != 200:
+                    return ""
+                content_type = res.headers.get("Content-Type", "").split(";")[0].strip().lower()
+                if content_type not in {"text/html", "application/xhtml+xml"}:
+                    return ""
+                body = bytearray()
+                for chunk in res.iter_content(chunk_size=8192):
+                    body.extend(chunk)
+                    if len(body) > MAX_RESPONSE_BYTES:
+                        return ""
+        soup = BeautifulSoup(bytes(body), 'html.parser')
 
         # Remove script, style, nav, footer, header noise
         for tag in soup.find_all(['script', 'style', 'nav', 'footer', 'header', 'aside']):
@@ -44,5 +77,5 @@ def extract_text_from_url(url):
         
         return text.strip()
     except Exception as e:
-        print(f"Error extracting text from URL: {e}")
+        print("Article extraction failed")
         return ""
